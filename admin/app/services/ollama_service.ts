@@ -11,7 +11,8 @@ import { EMBEDDING_MODEL_NAME, FALLBACK_RECOMMENDED_OLLAMA_MODELS } from '../../
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import logger from '@adonisjs/core/services/logger'
-import axios from 'axios'
+import axios, { type AxiosInstance } from 'axios'
+import { bearerAuthHeaders } from '../utils/remote_ai_auth.js'
 import { DownloadModelJob } from '#jobs/download_model_job'
 import { SERVICE_NAMES } from '../../constants/service_names.js'
 import transmit from '@adonisjs/transmit/services/main'
@@ -205,6 +206,9 @@ export class OllamaService {
   private openai: OpenAI | null = null
   private ollama: Ollama | null = null
   private baseUrl: string | null = null
+  // Client for the backend's own endpoints (`${baseUrl}/api/...`). Swapped in
+  // _initialize for one that carries the remote server's API key when one is set.
+  private http: AxiosInstance = axios
   private initPromise: Promise<void> | null = null
   private isOllamaNative: boolean | null = null
   private nativeProbe: Promise<boolean> | null = null
@@ -227,8 +231,14 @@ export class OllamaService {
       this.initPromise = (async () => {
         // Check KVStore for a custom base URL (remote Ollama, LM Studio, llama.cpp, etc.)
         const customUrl = (await KVStore.getValue('ai.remoteOllamaUrl')) as string | null
+        // Optional key for a remote server that requires one (Open WebUI, llama.cpp
+        // --api-key, a LAN router). Only ever read alongside a remote URL, so it is
+        // never sent to the local container.
+        let remoteApiKey: string | null = null
         if (customUrl && customUrl.trim()) {
           this.baseUrl = customUrl.trim().replace(/\/$/, '')
+          remoteApiKey =
+            ((await KVStore.getValue('ai.remoteOllamaApiKey')) as string | null)?.trim() || null
         } else {
           // Fall back to the local Ollama container managed by Docker
           const dockerService = new (await import('./docker_service.js')).DockerService()
@@ -239,13 +249,18 @@ export class OllamaService {
           this.baseUrl = ollamaUrl.trim().replace(/\/$/, '')
         }
 
+        const authHeaders = bearerAuthHeaders(remoteApiKey)
         this.openai = new OpenAI({
-          apiKey: 'ollama', // Required by SDK; standard placeholder accepted by Ollama and keyless OpenAI-compatible backends
+          // Required by SDK, which sends it as `Authorization: Bearer <apiKey>`. Without a
+          // configured key, 'ollama' is the standard placeholder accepted by Ollama and
+          // keyless OpenAI-compatible backends.
+          apiKey: remoteApiKey ?? 'ollama',
           baseURL: `${this.baseUrl}/v1`,
         })
         // Native client for `/api/chat`. Only used when the backend is really Ollama
         // (see _isNativeBackend) — it is the only transport that can set the context window.
-        this.ollama = new Ollama({ host: this.baseUrl })
+        this.ollama = new Ollama({ host: this.baseUrl, headers: authHeaders })
+        if (remoteApiKey) this.http = axios.create({ headers: authHeaders })
       })()
     }
     return this.initPromise
@@ -270,7 +285,7 @@ export class OllamaService {
     if (!this.nativeProbe) {
       this.nativeProbe = (async () => {
         try {
-          const response = await axios.get(`${this.baseUrl}/api/tags`, { timeout: 5000 })
+          const response = await this.http.get(`${this.baseUrl}/api/tags`, { timeout: 5000 })
           // LM Studio answers 200 on unknown paths with an incompatible body — validate the shape.
           this.isOllamaNative = Array.isArray(response.data?.models)
         } catch (err) {
@@ -380,7 +395,7 @@ export class OllamaService {
       // Stream pull via Ollama native API. axios supports `signal` natively for AbortController
       // integration — when triggered, the request errors with code 'ERR_CANCELED' which we detect
       // in the catch block below to return a non-retryable cancel result.
-      const pullResponse = await axios.post(
+      const pullResponse = await this.http.post(
         `${this.baseUrl}/api/pull`,
         { model, stream: true },
         { responseType: 'stream', timeout: 0, signal }
@@ -896,7 +911,7 @@ export class OllamaService {
     if (cached !== undefined) return cached
 
     try {
-      const response = await axios.post(
+      const response = await this.http.post(
         `${this.baseUrl}/api/show`,
         { model: modelName },
         { timeout: 5000 }
@@ -936,7 +951,7 @@ export class OllamaService {
     // Hybrid routers may expose /v1/models plus /api/show without exposing /api/tags.
     const detected = await resolveModelCapabilities(advertisedMetadata, {
       ollamaShow: async () => {
-        const response = await axios.post(
+        const response = await this.http.post(
           `${this.baseUrl}/api/show`,
           { model: modelName },
           { timeout: 3000 }
@@ -945,7 +960,7 @@ export class OllamaService {
       },
       // A direct llama.cpp server reports the loaded model's input modalities at /props.
       llamaProps: async () => {
-        const response = await axios.get(`${this.baseUrl}/props`, { timeout: 3000 })
+        const response = await this.http.get(`${this.baseUrl}/props`, { timeout: 3000 })
         return response.data
       },
     })
@@ -976,7 +991,7 @@ export class OllamaService {
     }
 
     try {
-      await axios.delete(`${this.baseUrl}/api/delete`, {
+      await this.http.delete(`${this.baseUrl}/api/delete`, {
         data: { model: modelName },
         timeout: 10000,
       })
@@ -1097,7 +1112,7 @@ export class OllamaService {
         // Pass num_ctx explicitly so we don't depend on the embedding model's modelfile defaults.
         // Some installs ship nomic-embed-text:v1.5 with num_ctx=2048; 8192 matches its RoPE-extrapolated
         // max. truncate:true is a server-side net for any chunk that still overshoots.
-        const response = await axios.post(
+        const response = await this.http.post(
           `${this.baseUrl}/api/embed`,
           {
             model,
@@ -1162,7 +1177,7 @@ export class OllamaService {
     if (!this.baseUrl) return false
 
     try {
-      const response = await axios.get(`${this.baseUrl}/api/ps`, { timeout: 5000 })
+      const response = await this.http.get(`${this.baseUrl}/api/ps`, { timeout: 5000 })
       const models: Array<{ name?: string; size_vram?: number }> = response.data?.models ?? []
       // Match any loaded model whose name signals it's an embedding model.
       // nomic-embed-text, mxbai-embed-large, snowflake-arctic-embed, etc. all follow this convention.
@@ -1207,7 +1222,7 @@ export class OllamaService {
 
     let loadedModels: string[] = []
     try {
-      const response = await axios.get(`${this.baseUrl}/api/ps`, { timeout: 5000 })
+      const response = await this.http.get(`${this.baseUrl}/api/ps`, { timeout: 5000 })
       loadedModels = (response.data?.models ?? [])
         .map((m: { name?: string }) => m.name)
         .filter((name: unknown): name is string => typeof name === 'string')
@@ -1237,7 +1252,7 @@ export class OllamaService {
     await Promise.all(
       toUnload.map(async (modelName) => {
         try {
-          await axios.post(
+          await this.http.post(
             `${this.baseUrl}/api/generate`,
             { model: modelName, prompt: '', keep_alive: 0 },
             { timeout: 10000 }
@@ -1266,7 +1281,7 @@ export class OllamaService {
 
     try {
       // Prefer the Ollama native endpoint which includes size and metadata
-      const response = await axios.get(`${this.baseUrl}/api/tags`, { timeout: 5000 })
+      const response = await this.http.get(`${this.baseUrl}/api/tags`, { timeout: 5000 })
       // LM Studio returns HTTP 200 for unknown endpoints with an incompatible body — validate explicitly
       if (!Array.isArray(response.data?.models)) {
         throw new Error('Not an Ollama-compatible /api/tags response')

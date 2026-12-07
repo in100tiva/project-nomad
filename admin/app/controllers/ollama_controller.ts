@@ -17,6 +17,11 @@ import { resolveResponseStyle } from '../utils/response_style.js'
 import { resolveSamplerProfile } from '../utils/sampler.js'
 import type { PipelineTrace } from '../../types/rag.js'
 import { buildCitations } from '../utils/rag_prompt.js'
+import {
+  AUTH_REJECTED_STATUSES,
+  bearerAuthHeaders,
+  resolveRemoteApiKey,
+} from '../utils/remote_ai_auth.js'
 import logger from '@adonisjs/core/services/logger'
 import { rm } from 'node:fs/promises'
 import {
@@ -398,6 +403,7 @@ export default class OllamaController {
     }
     try {
       const testResponse = await fetch(`${remoteUrl.replace(/\/$/, '')}/v1/models`, {
+        headers: bearerAuthHeaders(await KVStore.getValue('ai.remoteOllamaApiKey')),
         signal: AbortSignal.timeout(3000),
       })
       return { configured: true, connected: testResponse.ok }
@@ -408,6 +414,12 @@ export default class OllamaController {
 
   async configureRemote({ request, response }: HttpContext) {
     const remoteUrl: string | null = request.input('remoteUrl', null)
+    // Optional key for a server that requires one. Blank or absent keeps the
+    // stored key, because the stored key is never sent back to the browser.
+    const submittedApiKey: unknown = request.input('apiKey', null)
+    if (submittedApiKey !== null && typeof submittedApiKey !== 'string') {
+      return response.status(400).send({ success: false, message: 'Invalid API key.' })
+    }
 
     const ollamaService = await Service.query().where('service_name', SERVICE_NAMES.OLLAMA).first()
     if (!ollamaService) {
@@ -419,6 +431,7 @@ export default class OllamaController {
     // the service marked installed. Otherwise fall back to uninstalled.
     if (!remoteUrl || remoteUrl.trim() === '') {
       await KVStore.clearValue('ai.remoteOllamaUrl')
+      await KVStore.clearValue('ai.remoteOllamaApiKey')
       const hasLocalContainer = await this._startLocalOllamaContainerIfExists()
       ollamaService.installed = hasLocalContainer
       ollamaService.installation_status = 'idle'
@@ -440,11 +453,27 @@ export default class OllamaController {
       })
     }
 
+    const storedUrl = await KVStore.getValue('ai.remoteOllamaUrl')
+    const apiKey = resolveRemoteApiKey({
+      submitted: submittedApiKey,
+      stored: await KVStore.getValue('ai.remoteOllamaApiKey'),
+      urlChanged: (storedUrl ?? '').trim() !== remoteUrl.trim(),
+    })
+
     // Test connectivity via OpenAI-compatible /v1/models endpoint (works with Ollama, LM Studio, llama.cpp, etc.)
     try {
       const testResponse = await fetch(`${remoteUrl.replace(/\/$/, '')}/v1/models`, {
+        headers: bearerAuthHeaders(apiKey),
         signal: AbortSignal.timeout(5000),
       })
+      if (AUTH_REJECTED_STATUSES.includes(testResponse.status)) {
+        return response.status(400).send({
+          success: false,
+          message: apiKey
+            ? `${remoteUrl} rejected the API key (HTTP ${testResponse.status}). Check that the key is correct and that API keys are enabled on the server.`
+            : `${remoteUrl} requires an API key (HTTP ${testResponse.status}). Enter the server's API key under Remote Connection in the AI settings and try again.`,
+        })
+      }
       if (!testResponse.ok) {
         return response.status(400).send({
           success: false,
@@ -460,6 +489,11 @@ export default class OllamaController {
 
     // Save remote URL and mark service as installed
     await KVStore.setValue('ai.remoteOllamaUrl', remoteUrl.trim())
+    if (apiKey) {
+      await KVStore.setValue('ai.remoteOllamaApiKey', apiKey)
+    } else {
+      await KVStore.clearValue('ai.remoteOllamaApiKey')
+    }
     ollamaService.installed = true
     ollamaService.installation_status = 'idle'
     await ollamaService.save()

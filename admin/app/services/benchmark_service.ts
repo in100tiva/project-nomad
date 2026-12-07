@@ -2,7 +2,8 @@ import { inject } from '@adonisjs/core'
 import logger from '@adonisjs/core/services/logger'
 import transmit from '@adonisjs/transmit/services/main'
 import si from 'systeminformation'
-import axios from 'axios'
+import axios, { type AxiosInstance } from 'axios'
+import { bearerAuthHeaders } from '../utils/remote_ai_auth.js'
 import { DateTime } from 'luxon'
 import BenchmarkResult from '#models/benchmark_result'
 import BenchmarkSetting from '#models/benchmark_setting'
@@ -949,6 +950,16 @@ export class BenchmarkService {
   /**
    * Run AI benchmark using Ollama
    */
+  /**
+   * axios client for Ollama's own API. getServiceURL() resolves to the remote
+   * server when one is configured, so the calls below need that server's API
+   * key when it has one (#1434). The key only exists alongside a remote URL.
+   */
+  private async _ollamaHttp(): Promise<AxiosInstance> {
+    const headers = bearerAuthHeaders(await KVStore.getValue('ai.remoteOllamaApiKey'))
+    return headers.Authorization ? axios.create({ headers }) : axios
+  }
+
   private async _runAIBenchmark(): Promise<AIScores> {
     let gpuPollTimer: NodeJS.Timeout | null = null
     try {
@@ -964,14 +975,14 @@ export class BenchmarkService {
 
       // Check if Ollama is available
       try {
-        await axios.get(`${ollamaAPIURL}/api/tags`, { timeout: 5000 })
+        await (await this._ollamaHttp()).get(`${ollamaAPIURL}/api/tags`, { timeout: 5000 })
       } catch (error: any) {
         const errorCode = error.code || error.response?.status || 'unknown'
         throw new Error(`Ollama is not running or not accessible (${errorCode}). Ensure AI Assistant is installed and running.`)
       }
 
       // Record the Ollama version for forensics (null-tolerant — never fail the run on this)
-      const versionResp = await axios.get(`${ollamaAPIURL}/api/version`, { timeout: 5000 }).catch(() => null)
+      const versionResp = await (await this._ollamaHttp()).get(`${ollamaAPIURL}/api/version`, { timeout: 5000 }).catch(() => null)
       const ollamaVersion: string | null = versionResp?.data?.version ?? null
 
       // GPU-util overlay (NVIDIA only): probe once; if a GPU answers, poll for the
@@ -1080,7 +1091,7 @@ export class BenchmarkService {
   ): Promise<{ tps: number; ttft: number }> {
     const startTime = Date.now()
 
-    const response = await axios.post(
+    const response = await (await this._ollamaHttp()).post(
       `${ollamaAPIURL}/api/generate`,
       {
         model: AI_BENCHMARK_MODEL,
@@ -1133,7 +1144,7 @@ export class BenchmarkService {
 
     // If the model is already present, no download → no disk need.
     try {
-      const tags = await axios.get(`${ollamaAPIURL}/api/tags`, { timeout: 5000 })
+      const tags = await (await this._ollamaHttp()).get(`${ollamaAPIURL}/api/tags`, { timeout: 5000 })
       const models: string[] = (tags.data?.models ?? []).map((m: { name?: string }) => m.name)
       if (models.includes(AI_BENCHMARK_MODEL)) return
     } catch {
@@ -1169,7 +1180,7 @@ export class BenchmarkService {
    */
   private async _unloadResidentModels(ollamaAPIURL: string): Promise<void> {
     try {
-      const ps = await axios.get(`${ollamaAPIURL}/api/ps`, { timeout: 5000 })
+      const ps = await (await this._ollamaHttp()).get(`${ollamaAPIURL}/api/ps`, { timeout: 5000 })
       const loaded: string[] = (ps.data?.models ?? [])
         .map((m: { name?: string; model?: string }) => m.name || m.model)
         .filter((n: string | undefined): n is string => !!n)
@@ -1179,7 +1190,7 @@ export class BenchmarkService {
       logger.info(`[BenchmarkService] Evicting ${loaded.length} resident model(s) before AI benchmark: ${loaded.join(', ')}`)
       for (const model of loaded) {
         // keep_alive:0 tells Ollama to unload immediately (no prompt needed).
-        await axios
+        await (await this._ollamaHttp())
           .post(`${ollamaAPIURL}/api/generate`, { model, keep_alive: 0 }, { timeout: 15000 })
           .catch((e) => logger.warn(`[BenchmarkService] Failed to unload ${model}: ${e.message}`))
       }

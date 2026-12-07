@@ -29,7 +29,7 @@ export default function ModelsPage(props: {
   models: {
     availableModels: NomadOllamaModel[]
     installedModels: NomadInstalledModel[]
-    settings: { chatSuggestionsEnabled: boolean; aiAssistantCustomName: string; remoteOllamaUrl: string; ollamaFlashAttention: boolean; autoThinking: boolean; tasksModel: string; ragEnabled: boolean; contextWindow: string; minRelevance: number; relevanceCheck: boolean; responseStyle: string }
+    settings: { chatSuggestionsEnabled: boolean; aiAssistantCustomName: string; remoteOllamaUrl: string; remoteOllamaApiKeySet: boolean; ollamaFlashAttention: boolean; autoThinking: boolean; tasksModel: string; ragEnabled: boolean; contextWindow: string; minRelevance: number; relevanceCheck: boolean; responseStyle: string }
     /** Effective window per installed model, as resolved by ContextWindowService. */
     resolvedContextWindows?: Record<string, number>
   }
@@ -59,6 +59,9 @@ export default function ModelsPage(props: {
     props.models.settings.aiAssistantCustomName
   )
   const [remoteOllamaUrl, setRemoteOllamaUrl] = useState(props.models.settings.remoteOllamaUrl)
+  // The stored key never reaches the browser, so this only ever holds a key the
+  // user is typing. Blank on save means "keep the stored one".
+  const [remoteOllamaApiKey, setRemoteOllamaApiKey] = useState('')
   const [remoteOllamaError, setRemoteOllamaError] = useState<string | null>(null)
   const [remoteOllamaSaving, setRemoteOllamaSaving] = useState(false)
 
@@ -66,8 +69,9 @@ export default function ModelsPage(props: {
     setRemoteOllamaError(null)
     setRemoteOllamaSaving(true)
     try {
-      const res = await api.configureRemoteOllama(remoteOllamaUrl || null)
+      const res = await api.configureRemoteOllama(remoteOllamaUrl || null, remoteOllamaApiKey)
       if (res?.success) {
+        setRemoteOllamaApiKey('')
         addNotification({ message: res.message, type: 'success' })
         router.reload()
       }
@@ -86,6 +90,7 @@ export default function ModelsPage(props: {
       const res = await api.configureRemoteOllama(null)
       if (res?.success) {
         setRemoteOllamaUrl('')
+        setRemoteOllamaApiKey('')
         addNotification({ message: 'Remote Ollama configuration cleared.', type: 'success' })
         router.reload()
       }
@@ -518,6 +523,24 @@ export default function ModelsPage(props: {
                 </StyledButton>
               )}
             </div>
+            <Input
+              name="remoteOllamaApiKey"
+              label="API Key (optional)"
+              type="password"
+              autoComplete="off"
+              className="mt-4"
+              helpText="Only needed if the server requires one, such as Open WebUI or llama.cpp started with --api-key. Sent as a Bearer token."
+              placeholder={
+                props.models.settings.remoteOllamaApiKeySet
+                  ? 'A key is saved. Leave blank to keep it.'
+                  : 'Leave blank if the server does not need a key'
+              }
+              value={remoteOllamaApiKey}
+              onChange={(e) => {
+                setRemoteOllamaApiKey(e.target.value)
+                setRemoteOllamaError(null)
+              }}
+            />
           </div>
 
           <ActiveModelDownloads withHeader />

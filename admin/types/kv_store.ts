@@ -57,6 +57,11 @@ export const KV_STORE_SCHEMA = {
   'ai.assistantCustomName':     'string',
   'gpu.type':                   'string',
   'ai.remoteOllamaUrl':         'string',
+  // Optional API key for the remote server at ai.remoteOllamaUrl, sent as
+  // `Authorization: Bearer <key>`. A secret: written only by the remote-config
+  // endpoint and deliberately absent from SETTINGS_KEYS, so the generic settings
+  // API can neither read it back to the browser nor overwrite it.
+  'ai.remoteOllamaApiKey':      'string',
   'ai.ollamaFlashAttention':    'boolean',
   'ai.autoThinking':            'boolean',
   // Model used for ancillary AI work (chat titles, chat suggestions) instead of

@@ -85,11 +85,15 @@ class API {
     })()
   }
 
-  async configureRemoteOllama(remoteUrl: string | null): Promise<{ success: boolean; message: string }> {
+  async configureRemoteOllama(
+    remoteUrl: string | null,
+    apiKey?: string
+  ): Promise<{ success: boolean; message: string }> {
     return catchInternal(async () => {
       const response = await this.client.post<{ success: boolean; message: string }>(
         '/ollama/configure-remote',
-        { remoteUrl }
+        // A blank apiKey is left out so the server keeps the key it already has.
+        { remoteUrl, ...(apiKey ? { apiKey } : {}) }
       )
       return response.data
     })()

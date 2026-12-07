@@ -101,6 +101,7 @@ Again, Project NOMAD itself is quite lightweight — it's the tools and resource
 #### Running AI models on a different host
 By default, NOMAD's installer will attempt to setup Ollama on the host when the AI Assistant is installed. However, if you would like to run the AI model on a different host, you can go to the settings of the AI assistant and input a URL for either an ollama or OpenAI-compatible API server (such as LM Studio).  
 Note that if you use Ollama on a different host, you must start the server with this option: `OLLAMA_HOST=0.0.0.0`.  
+If the server requires an API key (for example Open WebUI, or llama.cpp started with `--api-key`), enter it in the optional API Key field next to the URL. NOMAD sends it as an `Authorization: Bearer` header.  
 Ollama is the preferred way to use the AI assistant, as it has features such as model download that OpenAI API does not support. So when using LM Studio, for example, you will have to use LM Studio to download models.
 You are responsible for the setup of Ollama/OpenAI server on the other host.
 

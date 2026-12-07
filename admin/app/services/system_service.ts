@@ -21,6 +21,7 @@ import env from '#start/env'
 import KVStore from '#models/kv_store'
 import { KV_STORE_SCHEMA, KVStoreKey } from '../../types/kv_store.js'
 import { isNewerVersion } from '../utils/version.js'
+import { bearerAuthHeaders } from '../utils/remote_ai_auth.js'
 import {
   classifyGpuVendor,
   findUnacceleratedGpuVendor,
@@ -256,12 +257,19 @@ export class SystemService {
         return null
       }
 
-      await axios.get(new URL('/api/tags', ollamaUrl).toString(), { timeout: 3000 })
+      // A remote server may require an API key (#1434). The key only exists
+      // alongside a remote URL, so the local container never receives it.
+      const headers = remoteOllamaUrl
+        ? bearerAuthHeaders(await KVStore.getValue('ai.remoteOllamaApiKey'))
+        : {}
+
+      await axios.get(new URL('/api/tags', ollamaUrl).toString(), { timeout: 3000, headers })
 
       let vramMb = 0
       try {
         const psResponse = await axios.get(new URL('/api/ps', ollamaUrl).toString(), {
           timeout: 3000,
+          headers,
         })
         const loadedModels = Array.isArray(psResponse.data?.models) ? psResponse.data.models : []
         const largestAllocation = loadedModels.reduce(
